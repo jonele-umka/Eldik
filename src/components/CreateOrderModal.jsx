@@ -230,7 +230,7 @@ export default function CreateOrderModal({ open, onClose, defaultClient }) {
   // Старая: белое/тёмное из каталога; если не заданы — своя тара
   // (+ разница тёмного).
   const colorPrices = (row, oldBox) => {
-    const base = priceOf(row, market);
+    const base = priceOf(row, market, client);
     const delta = canDark(row)
       ? Number(row.priceDark) - Number(row.price || 0)
       : 0;
@@ -249,7 +249,7 @@ export default function CreateOrderModal({ open, onClose, defaultClient }) {
   const priceForItem = (row, it) => {
     if (it?.oldBox && Number(row?.ownBoxPrice || 0) > 0)
       return Number(row.ownBoxPrice);
-    return priceOf(row, market);
+    return priceOf(row, market, client);
   };
 
   // Цена за коробку + в скобках цена за кг (для весовых, продающихся

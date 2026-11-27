@@ -25,6 +25,7 @@ import {
   setStockOut,
   updateOrder,
   updateOrderHeader,
+  saveOrderBatch,
   updatePayment,
   updateStatus,
 } from "../services/api.js";
@@ -90,6 +91,19 @@ function QtyQuickEditor({ qty, busy, onSave, clearLabel }) {
   );
 }
 
+const lblWrap = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 2,
+  alignItems: "center",
+};
+const lblCap = {
+  fontSize: 10,
+  color: "var(--muted)",
+  textTransform: "uppercase",
+  letterSpacing: ".04em",
+};
+
 export default function OrderDetailModal({ group, onClose }) {
   const { data, mutate, refresh } = useData();
   const { toast, confirm } = useUI();
@@ -143,8 +157,10 @@ export default function OrderDetailModal({ group, onClose }) {
       comment: r.comment || "",
       oldBox: !!r.oldBox,
       oldBoxColor: r.oldBoxColor || "",
+      price: Number(r.price) > 0 ? String(r.price) : "",
     })),
   );
+  const [selected, setSelected] = useState(() => new Set());
   const [busy, setBusy] = useState(false);
   const [stockOutBusy, setStockOutBusy] = useState(() => new Set());
   const [notFitBusy, setNotFitBusy] = useState(() => new Set());
@@ -168,6 +184,7 @@ export default function OrderDetailModal({ group, onClose }) {
           comment: r.comment || "",
           oldBox: !!r.oldBox,
           oldBoxColor: r.oldBoxColor || "",
+          price: Number(r.price) > 0 ? String(r.price) : "",
         },
       ]),
     ),
@@ -205,13 +222,14 @@ export default function OrderDetailModal({ group, onClose }) {
     const weighted = prices.filter((p) => isWeightedProduct(p));
     return [...boxed, ...weighted];
   }, [prices]);
-  const priceFor = (product) => priceOf(priceRowOf(product), market);
+  const priceFor = (product) => priceOf(priceRowOf(product), market, client);
   // Цена строки заказа с учётом "своей тары" (клиент забирает без нашей
   // коробки — обычно чуть дешевле; применимо только если в каталоге для
   // товара задана ownBoxPrice).
   const priceForRow = (row) => {
+    if (Number(row.price) > 0) return Number(row.price);
     const c = priceRowOf(row.product);
-    const base = priceOf(c, market);
+    const base = priceOf(c, market, client);
     const pd = Number(c?.priceDark || 0);
     const delta = pd > 0 ? pd - Number(c?.price || 0) : 0;
     const dark = row.oldBoxColor === "dark";
@@ -359,26 +377,51 @@ export default function OrderDetailModal({ group, onClose }) {
   /* ─── состав заказа ─── */
   const setRow = (i, patch) =>
     setRows((prev) =>
-      prev.map((r, idx) => (idx === i ? { ...r, ...patch } : r)),
+      prev.map((r, idx) => {
+        if (idx !== i) return r;
+        const resets =
+          "product" in patch || "oldBox" in patch || "oldBoxColor" in patch;
+        return {
+          ...r,
+          ...(resets && !("price" in patch) ? { price: "" } : {}),
+          ...patch,
+        };
+      }),
     );
 
-  const handleRemoveRow = (i) => {
-    const row = rows[i];
-    const isNew = !row.id || String(row.id).startsWith("NEW_");
+  const isNewRow = (row) => !row.id || String(row.id).startsWith("NEW_");
+  const rowKey = (r) => String(r.id || r.product);
+  const toggleSel = (r) =>
+    setSelected((prev) => {
+      const n = new Set(prev);
+      const k = rowKey(r);
+      n.has(k) ? n.delete(k) : n.add(k);
+      return n;
+    });
+
+  // Удаление выбранных товаров — один запрос на все (новые, ещё не
+  // сохранённые строки просто убираются из списка).
+  const handleDeleteSelected = () => {
+    const picked = rows.filter((r) => selected.has(rowKey(r)));
+    if (!picked.length) return;
+    if (picked.length >= rows.length)
+      return toast("В заказе должен остаться хотя бы один товар", "err");
     confirm({
-      title: "Удалить товар?",
-      text: `${row.product} будет убран из заказа.`,
+      title: `Удалить выбранные (${picked.length})?`,
+      text: picked.map((r) => r.product).join(", "),
       danger: true,
       onConfirm: async () => {
-        if (isNew) {
-          setRows((prev) => prev.filter((_, idx) => idx !== i));
-          return;
-        }
+        const ids = picked.filter((r) => !isNewRow(r)).map((r) => r.id);
         try {
           setBusy(true);
-          await mutate(() => deleteOrderRow(row.id), AFFECTS.order);
-          setRows((prev) => prev.filter((_, idx) => idx !== i));
-          toast("Товар удалён", "ok");
+          if (ids.length)
+            await mutate(
+              () => saveOrderBatch({ orderId: group.oid, deleteIds: ids }),
+              AFFECTS.order,
+            );
+          setRows((prev) => prev.filter((r) => !selected.has(rowKey(r))));
+          setSelected(new Set());
+          toast("Удалено: " + picked.length, "ok");
         } catch (e) {
           toast(e.message, "err");
         } finally {
@@ -522,7 +565,8 @@ export default function OrderDetailModal({ group, onClose }) {
         before.quantity !== row.quantity ||
         before.comment !== (row.comment || "") ||
         before.oldBox !== !!row.oldBox ||
-        before.oldBoxColor !== (row.oldBoxColor || "")
+        before.oldBoxColor !== (row.oldBoxColor || "") ||
+        (before.price || "") !== String(row.price || "")
       );
     });
 
@@ -535,21 +579,12 @@ export default function OrderDetailModal({ group, onClose }) {
     try {
       setBusy(true);
 
-      // Сначала шапка — одним запросом на все строки заказа сразу.
-      if (headerChanged) {
-        await updateOrderHeader({
-          orderId: group.oid,
-          orderDate,
-          deliveryDate,
-          client,
-          market,
-          status,
-        });
-      }
-
-      // Затем — только реально изменённые (или новые) товары.
+      // Всё одним запросом: шапка + изменённые + новые строки.
+      const updates = [];
+      const adds = [];
       for (const row of changedRows) {
         const qty = Number(row.quantity) || 0;
+        const before = initialRowsByIdRef.current.get(String(row.id));
         const item = {
           product: row.product,
           quantity: qty,
@@ -560,10 +595,13 @@ export default function OrderDetailModal({ group, onClose }) {
           oldBox: !!row.oldBox,
           oldBoxColor: row.oldBoxColor || "",
         };
-        const isNew = !row.id || String(row.id).startsWith("NEW_");
-        if (isNew) {
-          await addOrderRow({
-            orderId: group.oid,
+        // Цену шлём, только если её меняли руками (или строка новая)
+        const priceNum = Number(row.price) || 0;
+        const priceTouched =
+          !before || (before.price || "") !== String(row.price || "");
+        if (priceNum > 0 && priceTouched) item.price = priceNum;
+        if (isNewRow(row))
+          adds.push({
             orderDate,
             client,
             market,
@@ -571,12 +609,16 @@ export default function OrderDetailModal({ group, onClose }) {
             status,
             items: [item],
           });
-        } else {
-          // Шапку сюда не передаём — она уже обновлена (или не менялась),
-          // updateOrder на бэкенде сохраняет то, что уже есть в строке.
-          await updateOrder({ rowId: row.id, items: [item] });
-        }
+        else updates.push({ rowId: row.id, items: [item] });
       }
+      await saveOrderBatch({
+        orderId: group.oid,
+        header: headerChanged
+          ? { orderDate, deliveryDate, client, market, status }
+          : null,
+        updates,
+        adds,
+      });
 
       await refresh(AFFECTS.order);
       toast("Изменения сохранены", "ok");
@@ -941,6 +983,24 @@ export default function OrderDetailModal({ group, onClose }) {
         </Btn>
       </div>
 
+      {selected.size > 0 && (
+        <div
+          style={{
+            display: "flex",
+            gap: 8,
+            alignItems: "center",
+            marginBottom: 8,
+          }}
+        >
+          <Btn variant="danger" onClick={handleDeleteSelected} disabled={busy}>
+            🗑 Удалить выбранные ({selected.size})
+          </Btn>
+          <Btn variant="ghost" onClick={() => setSelected(new Set())}>
+            Снять выбор
+          </Btn>
+        </div>
+      )}
+
       {rows.map((r, i) => {
         const qty = Number(r.quantity) || 0;
         const catalogRow = priceRowOf(r.product);
@@ -982,6 +1042,18 @@ export default function OrderDetailModal({ group, onClose }) {
                 flexWrap: "wrap",
               }}
             >
+              <input
+                type="checkbox"
+                checked={selected.has(rowKey(r))}
+                onChange={() => toggleSel(r)}
+                style={{
+                  width: 18,
+                  height: 18,
+                  cursor: "pointer",
+                  flexShrink: 0,
+                }}
+                title="Выбрать для удаления"
+              />
               <ProductThumb src={catalogRow?.image} size={32} />
               <div style={{ flex: 1, minWidth: 140 }}>
                 <div
@@ -1191,23 +1263,53 @@ export default function OrderDetailModal({ group, onClose }) {
                 </div>
               )}
 
-              <input
-                value={r.quantity}
-                onChange={(e) =>
-                  setRow(i, { quantity: e.target.value.replace(/\D/g, "") })
-                }
-                style={{
-                  width: 70,
-                  textAlign: "center",
-                  background: "var(--s1)",
-                  border: "1px solid var(--b1)",
-                  borderRadius: 8,
-                  color: "var(--text)",
-                  padding: "6px 4px",
-                  fontFamily: "JetBrains Mono, monospace",
-                  outline: "none",
-                }}
-              />
+              <label style={lblWrap}>
+                <span style={lblCap}>Цена, с</span>
+                <input
+                  value={r.price || ""}
+                  placeholder={String(price)}
+                  inputMode="decimal"
+                  title="Цена за шт (можно изменить)"
+                  onChange={(e) =>
+                    setRow(i, {
+                      price: e.target.value
+                        .replace(/[^\d.,]/g, "")
+                        .replace(",", "."),
+                    })
+                  }
+                  style={{
+                    width: 70,
+                    textAlign: "center",
+                    background: "var(--s1)",
+                    border: "1px solid var(--b1)",
+                    borderRadius: 8,
+                    color: "var(--text)",
+                    padding: "6px 4px",
+                    fontFamily: "JetBrains Mono, monospace",
+                    outline: "none",
+                  }}
+                />
+              </label>
+              <label style={lblWrap}>
+                <span style={lblCap}>Кол-во, шт</span>
+                <input
+                  value={r.quantity}
+                  onChange={(e) =>
+                    setRow(i, { quantity: e.target.value.replace(/\D/g, "") })
+                  }
+                  style={{
+                    width: 70,
+                    textAlign: "center",
+                    background: "var(--s1)",
+                    border: "1px solid var(--b1)",
+                    borderRadius: 8,
+                    color: "var(--text)",
+                    padding: "6px 4px",
+                    fontFamily: "JetBrains Mono, monospace",
+                    outline: "none",
+                  }}
+                />
+              </label>
 
               <div
                 style={{
@@ -1264,13 +1366,6 @@ export default function OrderDetailModal({ group, onClose }) {
                   📦
                 </IconBtn>
               )}
-              <IconBtn
-                title="Удалить"
-                color="var(--red)"
-                onClick={() => handleRemoveRow(i)}
-              >
-                ✕
-              </IconBtn>
             </div>
 
             <TextInput

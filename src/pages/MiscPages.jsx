@@ -46,7 +46,10 @@ import { priceOf } from "../utils/promo.js";
    ВОЗВРАТЫ — просмотр + оформление возврата без привязки к заказу
 ============================================================================= */
 export function ReturnsPage({ data, search }) {
-  const arr = data || [];
+  // записи переоценки цен (REP_) показываются только в карточке клиента
+  const arr = (data || []).filter(
+    (r) => !String(r.id || "").startsWith("REP_"),
+  );
   const { data: store, mutate } = useData();
   const { toast, confirm } = useUI();
 
@@ -113,7 +116,11 @@ export function ReturnsPage({ data, search }) {
       .sort((a, b) => key(b.r.date) - key(a.r.date) || b.i - a.i)
       .map((x) => x.r);
   }, [arr, search]);
-  const total = filtered.reduce((s, r) => s + Number(r.amount || 0), 0);
+  const isRep = (r) => String(r.id || "").startsWith("REP_");
+  const realRets = filtered.filter((r) => !isRep(r));
+  const repRets = filtered.filter(isRep);
+  const total = realRets.reduce((s, r) => s + Number(r.amount || 0), 0);
+  const repTotal = repRets.reduce((s, r) => s + Number(r.amount || 0), 0);
 
   // Товары, которые выбранный клиент заказывал (по ВСЕМ его заказам):
   // сколько куплено, сколько уже возвращено, средняя цена покупки.
@@ -261,7 +268,10 @@ export function ReturnsPage({ data, search }) {
     const day = dayOf(r.date);
     const rows = arr
       .filter(
-        (x) => normC(x.client) === normC(r.client) && dayOf(x.date) === day,
+        (x) =>
+          normC(x.client) === normC(r.client) &&
+          dayOf(x.date) === day &&
+          !String(x.id || "").startsWith("REP_"),
       )
       .map((x) => ({
         id: x.id,
@@ -415,15 +425,22 @@ export function ReturnsPage({ data, search }) {
   return (
     <>
       <div style={S.kpiGrid}>
-        <KPI label="Возвратов" value={filtered.length} color="var(--yellow)" />
+        <KPI label="Возвратов" value={realRets.length} color="var(--yellow)" />
         <KPI
           label="Сумма возвратов"
           value={fmtM(total)}
           color="var(--yellow)"
         />
+        {repRets.length > 0 && (
+          <KPI
+            label="Переоценки (снижение цен)"
+            value={fmtM(repTotal)}
+            color="var(--accent)"
+          />
+        )}
       </div>
 
-      <Toolbar style={{ justifyContent: "flex-end" }}>
+      <Toolbar style={{ justifyContent: "flex-end", gap: 8 }}>
         <Btn variant="warn" onClick={() => setOpen(true)}>
           ↩️ Оформить возврат
         </Btn>
@@ -462,7 +479,9 @@ export function ReturnsPage({ data, search }) {
                 <TD>
                   <b>{r.client}</b>
                 </TD>
-                <TD>{r.product}</TD>
+                <TD style={isRep(r) ? { color: "var(--accent)" } : undefined}>
+                  {r.product}
+                </TD>
                 <TD>
                   <span
                     style={{
@@ -481,9 +500,11 @@ export function ReturnsPage({ data, search }) {
                 </TD>
                 <TD>
                   <div style={{ display: "flex", gap: 6 }}>
-                    <IconBtn title="Изменить" onClick={() => openGroup(r)}>
-                      ✏️
-                    </IconBtn>
+                    {!isRep(r) && (
+                      <IconBtn title="Изменить" onClick={() => openGroup(r)}>
+                        ✏️
+                      </IconBtn>
+                    )}
                     <IconBtn
                       title="Удалить"
                       color="var(--red)"

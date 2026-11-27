@@ -164,3 +164,4 @@ export const deletePrice = (product) =>
 /* ─── ПРОЧЕЕ ──────────────────────────────────────────────────────────── */
 export const forceUpdateAll = () => apiPost({ action: "forceUpdateAll" });
 export const normalizeNames = () => apiPost({ action: "normalizeNames" });
+export const saveOrderBatch = (d) => apiPost({ action: "saveOrderBatch", ...d });

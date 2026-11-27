@@ -43,6 +43,7 @@ import { useUI } from "../store/UIContext.jsx";
 import {
   apiPost,
   deleteOffset,
+  deleteReturn,
   deleteOpeningBalance,
   deletePayment,
   saveOffset,
@@ -251,6 +252,14 @@ export default function ClientDetailPage({
   const [statementOpen, setStatementOpen] = useState(false);
   const [openOrder, setOpenOrder] = useState(null);
   const [expandedMonths, setExpandedMonths] = useState({});
+
+  // ── ПЕРЕОЦЕНКА ОСТАТКА ───────────────────────────────────────────────
+  // Цена упала, а у клиента ещё лежит товар по старой цене: долг уменьшается
+  // на кол-во × (старая − новая). Касса и зарплата не затрагиваются.
+  const emptyRpItem = { product: "", quantity: "", oldPrice: "", newPrice: "" };
+  const [rp, setRp] = useState(null); // {date, items:[...]}
+  // Индивидуальные цены клиента (вместо каталожных)
+  const [cp, setCp] = useState(null); // {product, price}
 
   // Удалить клиента целиком: заказы, оплаты, возвраты, зачёты, нач. остаток.
   const removeClientAll = () =>
@@ -554,6 +563,27 @@ export default function ClientDetailPage({
   const grossSum = groups.reduce((s, g) => s + Number(g.totalSum || 0), 0);
 
   const retSum = clientReturns.reduce((s, r) => s + Number(r.amount || 0), 0);
+  // переоценки цен (REP_) хранятся вместе с возвратами и так же уменьшают долг,
+  // но показываем их отдельно от настоящих возвратов
+  const isRepRow = (r) => String(r.id || "").startsWith("REP_");
+  const realReturns = clientReturns.filter((r) => !isRepRow(r));
+  const repRows = clientReturns.filter(isRepRow);
+  const retRealSum = realReturns.reduce((s, r) => s + Number(r.amount || 0), 0);
+  const repSum = repRows.reduce((s, r) => s + Number(r.amount || 0), 0);
+  const removeRep = (r) =>
+    confirm({
+      title: "Удалить переоценку?",
+      text: `${String(r.product || "").replace("Переоценка: ", "")}, ${r.quantity} шт, −${fmtM(r.amount)}. Долг клиента вернётся на эту сумму.`,
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await mutate(() => deleteReturn(r.id), AFFECTS.return);
+          toast("Переоценка удалена", "ok");
+        } catch (e) {
+          toast(e.message, "err");
+        }
+      },
+    });
 
   const paidSum = directPayments.reduce((s, p) => s + Number(p.amount || 0), 0);
 
@@ -729,6 +759,130 @@ export default function ClientDetailPage({
   // (например, после возврата/недоставки) в счёт других.
   const ordersDebt = Math.max(0, debt - (openingRemaining || 0));
 
+  // товары клиента из его заказов + последняя цена
+  const rpProducts = useMemo(() => {
+    const m = {};
+    clientOrders.forEach((r) => {
+      const k = String(r.product || "").trim();
+      if (k) m[k] = Number(r.price || 0) || m[k] || 0;
+    });
+    return m;
+  }, [clientOrders]);
+  const catalog = arr(store.prices);
+  const myPrices = catalog
+    .map((p) => {
+      const cps = p.clientPrices || {};
+      const key = Object.keys(cps).find((n) => norm(n) === norm(client));
+      return key
+        ? {
+            product: p.product,
+            price: Number(cps[key]),
+            base: Number(p.price || 0),
+          }
+        : null;
+    })
+    .filter(Boolean);
+  const saveCp = async (product, price) => {
+    if (!product) return toast("Выберите товар", "err");
+    const n = Number(String(price || "").replace(",", "."));
+    if (price !== 0 && !(n > 0)) return toast("Укажите цену", "err");
+    try {
+      setSaving(true);
+      await mutate(
+        () =>
+          apiPost({
+            action: "saveClientPrice",
+            client,
+            product,
+            price: price === 0 ? 0 : n,
+          }),
+        AFFECTS.price,
+      );
+      toast(price === 0 ? "Цена клиента убрана" : "Цена сохранена", "ok");
+      if (price !== 0) setCp({ product: "", price: "" });
+    } catch (e) {
+      toast(e.message, "err");
+    } finally {
+      setSaving(false);
+    }
+  };
+  const rpNames = Object.keys(rpProducts).sort((a, b) =>
+    a.localeCompare(b, "ru"),
+  );
+  const setRpItem = (i, patch) =>
+    setRp((f) => {
+      const items = f.items.map((it, j) =>
+        j === i ? { ...it, ...patch } : it,
+      );
+      if (patch.product && i === items.length - 1)
+        items.push({ ...emptyRpItem });
+      return { ...f, items };
+    });
+  const rpNum = (x) => Number(String(x || "").replace(",", "."));
+  const rpSum = (it) => {
+    const q = rpNum(it.quantity);
+    const d = rpNum(it.oldPrice) - rpNum(it.newPrice);
+    return q > 0 && d > 0 ? q * d : 0;
+  };
+  const rpTotal = rp ? rp.items.reduce((s, it) => s + rpSum(it), 0) : 0;
+  const saveRp = async () => {
+    const list = rp.items.filter((it) => it.product);
+    if (!list.length) return toast("Выберите товар", "err");
+    for (const it of list) {
+      if (!(rpNum(it.quantity) > 0))
+        return toast(`Укажите количество: ${it.product}`, "err");
+      if (!(rpNum(it.oldPrice) > 0) || !(rpNum(it.newPrice) >= 0))
+        return toast(`Укажите старую и новую цену: ${it.product}`, "err");
+      if (!(rpNum(it.oldPrice) > rpNum(it.newPrice)))
+        return toast(
+          `${it.product}: новая цена должна быть ниже старой`,
+          "err",
+        );
+    }
+    try {
+      setSaving(true);
+      let done = 0;
+      let failed = null;
+      await mutate(async () => {
+        for (const it of list) {
+          try {
+            await apiPost({
+              action: "saveRepricing",
+              client,
+              market: clientMarket,
+              date: rp.date || todayString(),
+              product: it.product,
+              quantity: rpNum(it.quantity),
+              oldPrice: rpNum(it.oldPrice),
+              newPrice: rpNum(it.newPrice),
+            });
+            done++;
+          } catch (e) {
+            failed = `${it.product}: ${e.message}`;
+            break;
+          }
+        }
+      }, AFFECTS.return);
+      if (failed) {
+        toast(
+          `Сохранено ${done} из ${list.length}. Не получилось — ${failed}`,
+          "err",
+        );
+        setRp((f) => ({
+          ...f,
+          items: [...list.slice(done), { ...emptyRpItem }],
+        }));
+        return;
+      }
+      toast(`Переоценка сохранена: −${fmtM(rpTotal)}`, "ok");
+      setRp(null);
+    } catch (e) {
+      toast(e.message, "err");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   // =========================
   // ЧТО КЛИЕНТ ОБЫЧНО БЕРЁТ
   // =========================
@@ -883,9 +1037,26 @@ export default function ClientDetailPage({
 
         <KPI label="Оплачено нам" value={fmtM(paidSum)} color="var(--green)" />
 
-        <KPI label="Возвраты" value={fmtM(retSum)} color="var(--yellow)" />
+        <KPI label="Возвраты" value={fmtM(retRealSum)} color="var(--yellow)" />
 
-        <KPI label="Через зачёт" value={fmtM(offsetSum)} color="#a371f7" />
+        {repSum > 0 && (
+          <>
+            <KPI
+              label="Долг до переоценки"
+              value={fmtM(debt + repSum)}
+              color="var(--muted)"
+            />
+            <KPI
+              label="Снижение цен"
+              value={`−${fmtM(repSum)}`}
+              color="var(--accent)"
+            />
+          </>
+        )}
+
+        {(repSum <= 0 || offsetSum > 0) && (
+          <KPI label="Через зачёт" value={fmtM(offsetSum)} color="#a371f7" />
+        )}
 
         <KPI
           label="Долг по заказам"
@@ -920,6 +1091,17 @@ export default function ClientDetailPage({
         </Btn>
         <Btn
           variant="ghost"
+          onClick={() =>
+            setRp({ date: todayString(), items: [{ ...emptyRpItem }] })
+          }
+        >
+          💲 Переоценка остатка
+        </Btn>
+        <Btn variant="ghost" onClick={() => setCp({ product: "", price: "" })}>
+          🏷 Цены клиента
+        </Btn>
+        <Btn
+          variant="ghost"
           onClick={() => {
             setForm({});
             setModal("opening");
@@ -943,7 +1125,7 @@ export default function ClientDetailPage({
           ВОЗВРАТЫ
       ========================= */}
 
-      {clientReturns.length > 0 && (
+      {realReturns.length > 0 && (
         <>
           <div
             style={{
@@ -955,7 +1137,7 @@ export default function ClientDetailPage({
             История возвратов
           </div>
 
-          <TableWrap title="Возвраты" count={`${clientReturns.length} записей`}>
+          <TableWrap title="Возвраты" count={`${realReturns.length} записей`}>
             <thead>
               <tr
                 style={{
@@ -969,7 +1151,7 @@ export default function ClientDetailPage({
             </thead>
 
             <tbody>
-              {clientReturns.map((r, i) => (
+              {realReturns.map((r, i) => (
                 <TR key={i}>
                   <TD>{r.product}</TD>
 
@@ -990,6 +1172,65 @@ export default function ClientDetailPage({
 
                   <TD>
                     <MoneyCell n={r.amount} pos={false} />
+                  </TD>
+                </TR>
+              ))}
+            </tbody>
+          </TableWrap>
+        </>
+      )}
+
+      {repRows.length > 0 && (
+        <>
+          <div style={{ fontSize: 13, fontWeight: 600, margin: "22px 0 10px" }}>
+            Переоценка цен (остатки по старым ценам)
+          </div>
+          <TableWrap
+            title="💲 Переоценки"
+            count={`долг уменьшен на ${fmtM(repSum)}`}
+          >
+            <thead>
+              <tr style={{ background: "var(--s2)" }}>
+                {["Дата", "Товар", "Кол-во", "Разница в цене", "Минус", ""].map(
+                  (h, i) => (
+                    <TH key={i}>{h}</TH>
+                  ),
+                )}
+              </tr>
+            </thead>
+            <tbody>
+              {repRows.map((r, i) => (
+                <TR key={r.id || i}>
+                  <TD style={{ color: "var(--muted)" }}>
+                    {String(r.date || "").split(" ")[0]}
+                  </TD>
+                  <TD>
+                    <b>{String(r.product || "").replace("Переоценка: ", "")}</b>
+                  </TD>
+                  <TD>
+                    <span
+                      style={{
+                        fontFamily: "JetBrains Mono,monospace",
+                        fontSize: 12.5,
+                      }}
+                    >
+                      {r.quantity}
+                    </span>
+                  </TD>
+                  <TD>
+                    <MoneyCell n={r.price} />
+                  </TD>
+                  <TD>
+                    <MoneyCell n={r.amount} pos={false} />
+                  </TD>
+                  <TD>
+                    <IconBtn
+                      title="Удалить"
+                      color="var(--red)"
+                      onClick={() => removeRep(r)}
+                    >
+                      🗑
+                    </IconBtn>
                   </TD>
                 </TR>
               ))}
@@ -1218,6 +1459,217 @@ export default function ClientDetailPage({
           )}
         </div>
       </div>
+
+      {/* Индивидуальные цены клиента */}
+      <Modal
+        open={!!cp}
+        onClose={() => !saving && setCp(null)}
+        title={`Цены клиента: ${client}`}
+        subtitle="Новые заказы этого клиента пойдут по этим ценам, у остальных — по каталогу. Старые заказы не меняются"
+        footer={
+          <Btn variant="ghost" onClick={() => setCp(null)} disabled={saving}>
+            Закрыть
+          </Btn>
+        }
+      >
+        {cp && (
+          <>
+            {myPrices.length > 0 && (
+              <div style={{ marginBottom: 14 }}>
+                {myPrices.map((m) => (
+                  <div
+                    key={m.product}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 10,
+                      padding: "8px 0",
+                      borderBottom: "1px solid var(--b1)",
+                      fontSize: 13,
+                    }}
+                  >
+                    <b style={{ flex: 1 }}>{m.product}</b>
+                    <span style={{ color: "var(--muted)" }}>
+                      каталог {fmtM(m.base)}
+                    </span>
+                    <b style={{ fontFamily: "JetBrains Mono,monospace" }}>
+                      {fmtM(m.price)}
+                    </b>
+                    <IconBtn
+                      title="Убрать (вернуть цену каталога)"
+                      color="var(--red)"
+                      onClick={() => saveCp(m.product, 0)}
+                    >
+                      🗑
+                    </IconBtn>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div
+              style={{
+                display: "flex",
+                gap: 8,
+                alignItems: "flex-end",
+                flexWrap: "wrap",
+              }}
+            >
+              <div style={{ flex: 2, minWidth: 170 }}>
+                <Field label="Товар">
+                  <SelectField
+                    value={cp.product}
+                    onChange={(v) => setCp({ ...cp, product: v })}
+                    options={catalog.map((p) => ({
+                      value: p.product,
+                      label: `${p.product} — каталог ${p.price}`,
+                    }))}
+                    placeholder="— выберите —"
+                  />
+                </Field>
+              </div>
+              <div style={{ flex: 1, minWidth: 90 }}>
+                <Field label="Цена для клиента">
+                  <TextInput
+                    inputMode="decimal"
+                    value={cp.price}
+                    onChange={(e) =>
+                      setCp({
+                        ...cp,
+                        price: e.target.value.replace(/[^\d.,]/g, ""),
+                      })
+                    }
+                  />
+                </Field>
+              </div>
+              <Btn
+                variant="primary"
+                loading={saving}
+                onClick={() => saveCp(cp.product, cp.price)}
+                style={{ marginBottom: 12 }}
+              >
+                Сохранить
+              </Btn>
+            </div>
+          </>
+        )}
+      </Modal>
+
+      {/* Переоценка остатка */}
+      <Modal
+        open={!!rp}
+        onClose={() => !saving && setRp(null)}
+        title={`Переоценка остатка: ${client}`}
+        subtitle="Цена упала — долг уменьшится на разницу по тем штукам, что у клиента остались"
+        footer={
+          <>
+            <Btn variant="ghost" onClick={() => setRp(null)} disabled={saving}>
+              Отмена
+            </Btn>
+            <Btn variant="primary" onClick={saveRp} loading={saving}>
+              Сохранить
+            </Btn>
+          </>
+        }
+      >
+        {rp && (
+          <>
+            <Field label="Дата" hint="С какого числа действует новая цена">
+              <DateField
+                value={rp.date}
+                onChange={(v) => setRp({ ...rp, date: v })}
+              />
+            </Field>
+            {rp.items.map((it, i) => (
+              <div
+                key={i}
+                style={{
+                  display: "flex",
+                  gap: 8,
+                  alignItems: "flex-end",
+                  flexWrap: "wrap",
+                }}
+              >
+                <div style={{ flex: 2, minWidth: 150 }}>
+                  <Field label={i === 0 ? "Товар" : ""}>
+                    <SelectField
+                      value={it.product}
+                      onChange={(v) =>
+                        setRpItem(i, {
+                          product: v,
+                          oldPrice: it.oldPrice || String(rpProducts[v] || ""),
+                        })
+                      }
+                      options={rpNames.filter(
+                        (k) =>
+                          k === it.product ||
+                          !rp.items.some((x) => x.product === k),
+                      )}
+                      placeholder="— выберите —"
+                    />
+                  </Field>
+                </div>
+                <div style={{ flex: 1, minWidth: 70 }}>
+                  <Field label={i === 0 ? "Осталось, шт" : ""}>
+                    <TextInput
+                      inputMode="numeric"
+                      value={it.quantity}
+                      onChange={(e) =>
+                        setRpItem(i, {
+                          quantity: e.target.value.replace(/\D/g, ""),
+                        })
+                      }
+                    />
+                  </Field>
+                </div>
+                <div style={{ flex: 1, minWidth: 70 }}>
+                  <Field label={i === 0 ? "Была" : ""}>
+                    <TextInput
+                      inputMode="decimal"
+                      value={it.oldPrice}
+                      onChange={(e) =>
+                        setRpItem(i, {
+                          oldPrice: e.target.value.replace(/[^\d.,]/g, ""),
+                        })
+                      }
+                    />
+                  </Field>
+                </div>
+                <div style={{ flex: 1, minWidth: 70 }}>
+                  <Field label={i === 0 ? "Стала" : ""}>
+                    <TextInput
+                      inputMode="decimal"
+                      value={it.newPrice}
+                      onChange={(e) =>
+                        setRpItem(i, {
+                          newPrice: e.target.value.replace(/[^\d.,]/g, ""),
+                        })
+                      }
+                    />
+                  </Field>
+                </div>
+                {rp.items.length > 1 && (
+                  <Btn
+                    size="sm"
+                    variant="ghost"
+                    style={{ marginBottom: 12 }}
+                    onClick={() =>
+                      setRp((f) => ({
+                        ...f,
+                        items: f.items.filter((_, j) => j !== i),
+                      }))
+                    }
+                  >
+                    ✕
+                  </Btn>
+                )}
+              </div>
+            ))}
+            <div style={{ fontSize: 13, marginTop: 6 }}>
+              Долг клиента уменьшится на <b>{fmtM(rpTotal)}</b>
+            </div>
+          </>
+        )}
+      </Modal>
 
       {/* Оплата */}
       <Modal
