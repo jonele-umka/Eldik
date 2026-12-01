@@ -17,7 +17,8 @@ import { updateStatus, setStockOut, setNotFit } from "../services/api.js";
 import SharePdfButton, { esc } from "../components/SharePdfButton.jsx";
 
 /* ── PDF-документы для отправки (склад / водитель / цех) ───────────────── */
-const PDF_TD = "padding:7px 8px;border-bottom:1px solid #dfe3e8;font-size:13px;vertical-align:top;";
+const PDF_TD =
+  "padding:7px 8px;border-bottom:1px solid #dfe3e8;font-size:13px;vertical-align:top;";
 const PDF_TH =
   "padding:7px 8px;background:#f1f3f6;font-size:11px;text-transform:uppercase;color:#59606b;text-align:left;";
 const nowStr = () => {
@@ -71,7 +72,14 @@ function buildProductionHtml(date, rows, missingFn, notFitFn) {
 }
 
 // Развозка на день. kind: "driver" (по клиентам, адреса) | "warehouse" (сводка + сборка)
-function buildDeliveryHtml(date, groups, stockOutMap, notFitMap, phoneByClient, kind) {
+function buildDeliveryHtml(
+  date,
+  groups,
+  stockOutMap,
+  notFitMap,
+  phoneByClient,
+  kind,
+) {
   const sorted = [...groups].sort(
     (a, b) =>
       String(a.market).localeCompare(String(b.market), "ru") ||
@@ -84,15 +92,25 @@ function buildDeliveryHtml(date, groups, stockOutMap, notFitMap, phoneByClient, 
       const qty = Number(r.paidQuantity ?? r.quantity ?? 0);
       const key = `${g.oid}::${r.product}`;
       const missing = Math.min(qty, Number(stockOutMap.get(key) || 0));
-      const notFit = Math.min(Math.max(0, qty - missing), Number(notFitMap?.get(key) || 0));
+      const notFit = Math.min(
+        Math.max(0, qty - missing),
+        Number(notFitMap?.get(key) || 0),
+      );
       const q = Math.max(0, qty - missing - notFit);
       const tag = r.oldBox
         ? `своя тара${r.oldBoxColor === "dark" ? ", тёмные" : r.oldBoxColor === "white" ? ", обычные" : ""}`
         : r.oldBoxColor === "dark"
           ? "тёмные"
           : "";
-      if (q > 0) items.push({ product: r.product, qty: q, tag, comment: r.comment || "" });
-      if (missing + notFit > 0) skipped.push({ product: r.product, n: missing + notFit });
+      if (q > 0)
+        items.push({
+          product: r.product,
+          qty: q,
+          tag,
+          comment: r.comment || "",
+        });
+      if (missing + notFit > 0)
+        skipped.push({ product: r.product, n: missing + notFit });
     });
     return { items, skipped };
   };
@@ -101,7 +119,12 @@ function buildDeliveryHtml(date, groups, stockOutMap, notFitMap, phoneByClient, 
     const { items, skipped } = lines(g);
     if (!items.length && !skipped.length) return "";
     const boxes = items.reduce((s, i) => s + i.qty, 0);
-    const phone = phoneByClient[String(g.client || "").trim().toLowerCase()] || "";
+    const phone =
+      phoneByClient[
+        String(g.client || "")
+          .trim()
+          .toLowerCase()
+      ] || "";
     const done = g.status === "Доставлен";
     return `<div class="keep" style="border:1.5px solid #1d232b;border-radius:8px;padding:10px 12px;margin:12px 3px 0 1px;${done ? "opacity:.6;" : ""}">
       <div style="display:flex;justify-content:space-between;gap:10px;">
@@ -112,7 +135,9 @@ function buildDeliveryHtml(date, groups, stockOutMap, notFitMap, phoneByClient, 
       <table style="width:100%;border-collapse:collapse;margin-top:8px;">
         ${items
           .map(
-            (i) => `<tr><td style="${PDF_TD}">${esc(i.product)}${i.tag ? ` <span style="font-size:11px;color:#8a6d00;">(${esc(i.tag)})</span>` : ""}${i.comment ? `<div style="font-size:11px;color:#59606b;">${esc(i.comment)}</div>` : ""}</td>
+            (
+              i,
+            ) => `<tr><td style="${PDF_TD}">${esc(i.product)}${i.tag ? ` <span style="font-size:11px;color:#8a6d00;">(${esc(i.tag)})</span>` : ""}${i.comment ? `<div style="font-size:11px;color:#59606b;">${esc(i.comment)}</div>` : ""}</td>
             <td style="${PDF_TD}text-align:right;font-weight:800;font-size:16px;white-space:nowrap;">${i.qty} шт</td></tr>`,
           )
           .join("")}
@@ -162,7 +187,11 @@ function buildDeliveryHtml(date, groups, stockOutMap, notFitMap, phoneByClient, 
 
 // Картинка товара по названию — без учёта регистра и лишних пробелов
 // (в заказе "Чай " и в каталоге "чай" — один и тот же товар).
-const imgKey = (s) => String(s || "").replace(/\s+/g, " ").trim().toLowerCase();
+const imgKey = (s) =>
+  String(s || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
 function imgOf(map, product) {
   if (map[product]) return map[product];
   if (!map.__norm) {
@@ -861,7 +890,12 @@ function ProductionView({
                     label="📤 PDF"
                     filename={`Производство ${date}.pdf`}
                     getHtml={() =>
-                      buildProductionHtml(date, rows, missingQtyAgg, notFitQtyAgg)
+                      buildProductionHtml(
+                        date,
+                        rows,
+                        missingQtyAgg,
+                        notFitQtyAgg,
+                      )
                     }
                   />
                 </span>
@@ -918,7 +952,10 @@ function ProductionView({
                             background: isOpen ? `${color}14` : "transparent",
                           }}
                         >
-                          <ProductThumb src={imgOf(priceMap, r.product)} size={56} />
+                          <ProductThumb
+                            src={imgOf(priceMap, r.product)}
+                            size={56}
+                          />
                           <div style={{ flex: 1, minWidth: 0 }}>
                             <div
                               style={{
@@ -1280,7 +1317,7 @@ function DeliveryView({
           >
             <span
               style={{
-                fontSize: isMobile ? 16 : 14,
+                fontSize: 14,
                 fontWeight: 800,
                 color: "var(--red)",
               }}
@@ -1376,10 +1413,8 @@ function DeliveryView({
                   gap: 12,
                 }}
               >
-                <span style={{ fontSize: isMobile ? 17 : 14, fontWeight: 800 }}>
-                  📅 {date}
-                </span>
-                <span style={{ fontSize: isMobile ? 13.5 : 12, color: "var(--muted)" }}>
+                <span style={{ fontSize: 14, fontWeight: 800 }}>📅 {date}</span>
+                <span style={{ fontSize: 12, color: "var(--muted)" }}>
                   {rows.length} заказ(ов)
                 </span>
                 {overdueByDate[date] > 0 && (
@@ -1408,14 +1443,28 @@ function DeliveryView({
                     label="📤 Водителю"
                     filename={`Развозка ${date}.pdf`}
                     getHtml={() =>
-                      buildDeliveryHtml(date, rows, stockOutMap, notFitMap, phoneByClient, "driver")
+                      buildDeliveryHtml(
+                        date,
+                        rows,
+                        stockOutMap,
+                        notFitMap,
+                        phoneByClient,
+                        "driver",
+                      )
                     }
                   />
                   <SharePdfButton
                     label="📤 Складу"
                     filename={`Склад ${date}.pdf`}
                     getHtml={() =>
-                      buildDeliveryHtml(date, rows, stockOutMap, notFitMap, phoneByClient, "warehouse")
+                      buildDeliveryHtml(
+                        date,
+                        rows,
+                        stockOutMap,
+                        notFitMap,
+                        phoneByClient,
+                        "warehouse",
+                      )
                     }
                   />
                 </span>
@@ -1470,8 +1519,8 @@ function DeliveryView({
                           : "rgba(248,81,73,.11)",
                         border: `2px solid ${delivered ? "var(--green)" : "var(--red)"}`,
                         borderRadius: 14,
-                        boxShadow: isMobile ? "none" : "0 2px 10px rgba(0,0,0,.08)",
-                        padding: isMobile ? "14px 12px" : "12px 12px",
+                        boxShadow: "0 2px 10px rgba(0,0,0,.08)",
+                        padding: "12px 12px",
                         opacity: delivered ? 0.85 : 1,
                       }}
                     >
@@ -1489,7 +1538,7 @@ function DeliveryView({
                         <div style={{ minWidth: 0, flex: 1 }}>
                           <div
                             style={{
-                              fontSize: isMobile ? 18 : 16,
+                              fontSize: 16,
                               fontWeight: 800,
                               lineHeight: 1.2,
                               wordBreak: "break-word",
@@ -1499,7 +1548,7 @@ function DeliveryView({
                           </div>
                           <div
                             style={{
-                              fontSize: isMobile ? 14 : 12.5,
+                              fontSize: 12.5,
                               color: "var(--muted)",
                               marginTop: 3,
                             }}
@@ -1509,7 +1558,7 @@ function DeliveryView({
                         </div>
                         <span
                           style={{
-                            fontSize: isMobile ? 13.5 : 12,
+                            fontSize: 12,
                             fontWeight: 700,
                             padding: "5px 12px",
                             borderRadius: 20,
@@ -1533,7 +1582,9 @@ function DeliveryView({
                           const markKey = `${r.oid}::${it.product}`;
                           const missingQty = stockOutMap.get(markKey) || 0;
                           const notFitQty = notFitMap?.get(markKey) || 0;
-                          const qty = Number(it.paidQuantity ?? it.quantity ?? 0);
+                          const qty = Number(
+                            it.paidQuantity ?? it.quantity ?? 0,
+                          );
                           const rowSum = Number(
                             it.total ?? qty * Number(it.price || 0),
                           );
@@ -1545,7 +1596,7 @@ function DeliveryView({
                               style={{
                                 background: "rgba(0,0,0,.14)",
                                 borderRadius: 12,
-                                padding: isMobile ? "10px" : "10px 12px",
+                                padding: "10px 12px",
                               }}
                             >
                               <div
@@ -1557,12 +1608,12 @@ function DeliveryView({
                               >
                                 <ProductThumb
                                   src={imgOf(imageByProduct, it.product)}
-                                  size={isMobile ? 64 : 48}
+                                  size={48}
                                 />
                                 <div style={{ flex: 1, minWidth: 0 }}>
                                   <div
                                     style={{
-                                      fontSize: isMobile ? 16.5 : 14.5,
+                                      fontSize: 14.5,
                                       fontWeight: 700,
                                       lineHeight: 1.25,
                                     }}
@@ -1571,7 +1622,7 @@ function DeliveryView({
                                   </div>
                                   <div
                                     style={{
-                                      fontSize: isMobile ? 14.5 : 12.5,
+                                      fontSize: 12.5,
                                       color: "var(--muted)",
                                       marginTop: 4,
                                     }}
@@ -1581,12 +1632,30 @@ function DeliveryView({
                                       {fmt(rowSum)} с
                                     </b>
                                   </div>
+                                  {it.comment && (
+                                    <div
+                                      style={{
+                                        marginTop: 6,
+                                        padding: "5px 9px",
+                                        borderRadius: 8,
+                                        background: "rgba(210,153,34,.16)",
+                                        border:
+                                          "1px solid rgba(210,153,34,.45)",
+                                        color: "var(--text)",
+                                        fontSize: 12.5,
+                                        fontWeight: 600,
+                                        wordBreak: "break-word",
+                                      }}
+                                    >
+                                      💬 {it.comment}
+                                    </div>
+                                  )}
                                 </div>
                                 <div style={{ textAlign: "right" }}>
                                   <div
                                     style={{
                                       fontFamily: "JetBrains Mono,monospace",
-                                      fontSize: isMobile ? 28 : 20,
+                                      fontSize: 20,
                                       fontWeight: 800,
                                       color: "var(--accent)",
                                       lineHeight: 1,
@@ -1629,12 +1698,12 @@ function DeliveryView({
                                 style={{
                                   marginTop: 10,
                                   width: "100%",
-                                  padding: isMobile ? "11px 10px" : "8px 10px",
+                                  padding: "8px 10px",
                                   borderRadius: 10,
                                   border: "1px dashed rgba(210,153,34,.55)",
                                   background: "rgba(210,153,34,.08)",
                                   color: "#d29922",
-                                  fontSize: isMobile ? 14 : 12.5,
+                                  fontSize: 12.5,
                                   fontWeight: 600,
                                   cursor: "pointer",
                                 }}
@@ -1689,15 +1758,18 @@ function DeliveryView({
                       >
                         <span
                           style={{
-                            fontSize: isMobile ? 14.5 : 13,
+                            fontSize: 13,
                             color: "var(--muted)",
                           }}
                         >
-                          Итого: <b style={{ color: "var(--text)" }}>{fmt(orderQty)} шт</b>
+                          Итого:{" "}
+                          <b style={{ color: "var(--text)" }}>
+                            {fmt(orderQty)} шт
+                          </b>
                         </span>
                         <span
                           style={{
-                            fontSize: isMobile ? 19 : 16,
+                            fontSize: 16,
                             fontWeight: 800,
                             fontFamily: "JetBrains Mono,monospace",
                           }}
@@ -1708,13 +1780,16 @@ function DeliveryView({
                       <button
                         disabled={busyStatus}
                         onClick={() =>
-                          onToggleStatus(r.oid, delivered ? "Новый" : "Доставлен")
+                          onToggleStatus(
+                            r.oid,
+                            delivered ? "Новый" : "Доставлен",
+                          )
                         }
                         style={{
                           width: "100%",
-                          padding: isMobile ? "15px 10px" : "11px 10px",
+                          padding: "11px 10px",
                           borderRadius: 12,
-                          fontSize: isMobile ? 16 : 14,
+                          fontSize: 14,
                           fontWeight: 800,
                           cursor: busyStatus ? "default" : "pointer",
                           opacity: busyStatus ? 0.6 : 1,
