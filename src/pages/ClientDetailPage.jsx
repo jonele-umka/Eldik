@@ -902,6 +902,100 @@ export default function ClientDetailPage({
     });
     return m;
   }, [store.prices]);
+  // Скидка 3%: итоги по периодам 16–15 (только Кубаныч ДФ и Элдияр ДФ)
+  const discountPeriods = useMemo(() => {
+    const nm = String(client || "")
+      .trim()
+      .toLowerCase();
+    // у обоих показываем каждый период 16–15: заказано, оплачено, сколько должен
+    const irregular = false;
+    if (!nm.includes("элдияр") && !nm.includes("кубаныч")) return null;
+    const MS = [
+      "янв",
+      "фев",
+      "мар",
+      "апр",
+      "мая",
+      "июн",
+      "июл",
+      "авг",
+      "сен",
+      "окт",
+      "ноя",
+      "дек",
+    ];
+    const parse = (str) => {
+      const [dd, mm, yy] = String(str || "")
+        .split(" ")[0]
+        .split(".")
+        .map(Number);
+      return dd && mm && yy ? { dd, mm, yy } : null;
+    };
+    const keyOf = (t) => {
+      let y = t.yy;
+      let m = t.mm;
+      if (t.dd < 16) {
+        m -= 1;
+        if (m === 0) {
+          m = 12;
+          y -= 1;
+        }
+      }
+      return `${y}-${String(m).padStart(2, "0")}`;
+    };
+    const label = (key) => {
+      const [y, m] = key.split("-").map(Number);
+      const ny = m === 12 ? y + 1 : y;
+      const n2 = m === 12 ? 1 : m + 1;
+      return `16 ${MS[m - 1]} ${y} – 15 ${MS[n2 - 1]} ${ny}`;
+    };
+    const SINCE = 20260916;
+    const num = (t) => t.yy * 10000 + t.mm * 100 + t.dd;
+    const per = {};
+    const row = (k) => per[k] || (per[k] = { orders: 0, paid: 0 });
+    groups.forEach((g) => {
+      const t = parse(g.deliveryDate || g.orderDate);
+      if (!t || num(t) < SINCE) return;
+      row(keyOf(t)).orders += orderEffectiveTotal(g, stockOutMap, notFitMap);
+    });
+    arr(allClientPayments).forEach((p) => {
+      const t = parse(p.paymentDate);
+      if (!t || num(t) < SINCE) return;
+      row(keyOf(t)).paid += Number(p.amount || 0);
+    });
+    let carry = 0;
+    const rows = Object.keys(per)
+      .sort()
+      .map((k) => {
+        const r = per[k];
+        const due = r.orders * 0.97;
+        const diff = due - r.paid - carry;
+        const out = {
+          key: k,
+          label: label(k),
+          orders: r.orders,
+          due,
+          paid: r.paid,
+          carryIn: carry,
+          diff,
+        };
+        carry = diff < 0 ? -diff : 0;
+        return out;
+      })
+      .reverse();
+    if (!rows.length) return null;
+    const orders = rows.reduce((s, r) => s + r.orders, 0);
+    const paid = rows.reduce((s, r) => s + r.paid, 0);
+    return {
+      irregular,
+      rows,
+      orders,
+      due: orders * 0.97,
+      paid,
+      left: orders * 0.97 - paid,
+    };
+  }, [groups, allClientPayments, client, stockOutMap, notFitMap]);
+
   const usual = useMemo(() => {
     const WINDOW = 20; // последних заказов
     const list = [...groups]
@@ -935,6 +1029,7 @@ export default function ClientDetailPage({
             .set(name, {
               name,
               orders: 0,
+              totalQty: 0,
               qtys: [],
               idx: gi,
               lastQty: q,
@@ -942,6 +1037,7 @@ export default function ClientDetailPage({
               lastShort: 0,
             })
             .get(name);
+        m.totalQty += q;
         if (!seen.has(name)) {
           seen.add(name);
           m.orders += 1;
@@ -975,15 +1071,16 @@ export default function ClientDetailPage({
         missed: m.idx, // сколько последних заказов подряд не брал
         returned: retBy[normName(m.name)] || 0,
       }))
-      .map((m) => ({
+      .sort((a, b) => b.totalQty - a.totalQty || b.orders - a.orders)
+      .map((m, rank) => ({
         ...m,
-        popular: !m.returned && m.orders / total >= 0.4,
+        // золотом — три товара, которых клиент берёт больше всего (по штукам)
+        popular: !m.returned && rank < 3,
         suggest:
           !m.returned &&
           m.idx > 0 &&
           m.idx >= Math.max(1, Math.round(total / m.orders)),
-      }))
-      .sort((a, b) => b.orders - a.orders || b.typical - a.typical);
+      }));
     return { total, items };
   }, [groups, stockOutMap, notFitMap, clientReturns]);
 
@@ -1239,6 +1336,110 @@ export default function ClientDetailPage({
         </>
       )}
 
+      {/* Деньги по периодам со скидкой 3% — Кубаныч ДФ, Элдияр ДФ */}
+      {discountPeriods && (
+        <div style={{ marginTop: 22 }}>
+          <TableWrap
+            title="💰 Деньги по периодам (скидка 3%)"
+            count="каждый месяц с 16-го по 15-е"
+          >
+            <thead>
+              <tr style={{ background: "var(--s2)" }}>
+                {[
+                  "Период",
+                  "Заказано",
+                  "После скидки 3%",
+                  ...(discountPeriods.irregular ? [] : ["Оплачено", "Остаток"]),
+                ].map((h) => (
+                  <TH key={h}>{h}</TH>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {discountPeriods.rows.map((r) => (
+                <TR key={r.key}>
+                  <TD>{r.label}</TD>
+                  <TD>{fmtM(r.orders)}</TD>
+                  <TD>{fmtM(r.due)}</TD>
+                  {discountPeriods.irregular ? null : <TD>{fmtM(r.paid)}</TD>}
+                  {discountPeriods.irregular ? null : (
+                    <TD>
+                      <span
+                        style={{
+                          fontWeight: 600,
+                          color:
+                            r.diff > 0
+                              ? "var(--red)"
+                              : r.diff < 0
+                                ? "var(--green)"
+                                : "inherit",
+                        }}
+                      >
+                        {r.diff > 0
+                          ? "должен "
+                          : r.diff < 0
+                            ? "переплата "
+                            : ""}
+                        {fmtM(Math.abs(r.diff))}
+                      </span>
+                      {r.carryIn > 0 && (
+                        <div style={{ fontSize: 11, color: "var(--muted)" }}>
+                          учтена переплата {fmtM(r.carryIn)}
+                        </div>
+                      )}
+                    </TD>
+                  )}
+                </TR>
+              ))}
+              <TR>
+                <TD>
+                  <b>Всего</b>
+                </TD>
+                <TD>
+                  <b>{fmtM(discountPeriods.orders)}</b>
+                </TD>
+                <TD>
+                  <b>{fmtM(discountPeriods.due)}</b>
+                </TD>
+                {discountPeriods.irregular ? null : (
+                  <TD>
+                    <b>{fmtM(discountPeriods.paid)}</b>
+                  </TD>
+                )}
+                {discountPeriods.irregular ? null : (
+                  <TD>
+                    <b>
+                      {discountPeriods.left > 0
+                        ? "должен "
+                        : discountPeriods.left < 0
+                          ? "переплата "
+                          : ""}
+                      {fmtM(Math.abs(discountPeriods.left))}
+                    </b>
+                  </TD>
+                )}
+              </TR>
+            </tbody>
+          </TableWrap>
+          {discountPeriods.irregular && (
+            <div
+              style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 6 }}
+            >
+              Оплачено всего:{" "}
+              <b style={{ color: "var(--green)" }}>
+                {fmtM(discountPeriods.paid)}
+              </b>{" "}
+              · {discountPeriods.left < 0 ? "Переплата" : "Остаток долга"}:{" "}
+              <b>{fmtM(Math.abs(discountPeriods.left))}</b>
+            </div>
+          )}
+          <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 6 }}>
+            Период — по дате доставки. Сумма заказа — за вычетом возвратов, «нет
+            в наличии» и «не поместилось». Начальный остаток не учитывается.
+          </div>
+        </div>
+      )}
+
       {usual && usual.items.length > 0 && (
         <div style={{ marginTop: 22 }}>
           <TableWrap
@@ -1247,11 +1448,15 @@ export default function ClientDetailPage({
           >
             <thead>
               <tr style={{ background: "var(--s2)" }}>
-                {["Товар", "Берёт", "Обычно", "Последний раз", ""].map(
-                  (h, i) => (
-                    <TH key={i}>{h}</TH>
-                  ),
-                )}
+                {[
+                  "Товар",
+                  "Взял всего",
+                  "Обычно за раз",
+                  "Последний раз",
+                  "",
+                ].map((h, i) => (
+                  <TH key={i}>{h}</TH>
+                ))}
               </tr>
             </thead>
             <tbody>
@@ -1272,7 +1477,10 @@ export default function ClientDetailPage({
                     </div>
                   </TD>
                   <TD style={{ color: "var(--muted)" }}>
-                    {m.orders} из {usual.total} заказов
+                    <b style={{ color: "var(--text)" }}>
+                      {m.totalQty.toLocaleString()} шт
+                    </b>{" "}
+                    · {m.orders} из {usual.total} зак.
                   </TD>
                   <TD>
                     <span

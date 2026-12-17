@@ -256,7 +256,23 @@ export default function OrdersPage({
           value={fmtM(kpiRet + kpiOpeningRet)}
           color="var(--yellow)"
         />
-        <KPI label="Долг" value={fmtM(kpiDebt)} color="var(--red)" />
+        <KPI
+          label="Долг"
+          value={fmtM(
+            // без фильтров — ровно та же цифра, что на «Главной» и в «Должниках»
+            !market &&
+              !status &&
+              !month &&
+              !client &&
+              !clientQuery &&
+              !search &&
+              Array.isArray(store.debtors) &&
+              store.debtors.length
+              ? store.debtors.reduce((s, d) => s + Number(d.debt || 0), 0)
+              : kpiDebt,
+          )}
+          color="var(--red)"
+        />
         <KPI
           label="Расходы"
           value={fmtM(totalExpenses)}

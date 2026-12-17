@@ -144,12 +144,20 @@ function Card({ title, count, children }) {
 }
 
 export default function AnalyticsTop({
-  products, // [{name, qty, revenue}]
+  products: productsRaw, // [{name, qty, revenue}]
   clients, // [{name, orders, revenue}]
   orders, // строки заказов (data.orders)
   prices, // каталог (картинки)
   onSelectClient, // (name) => открыть страницу клиента
 }) {
+  // Рейтинг товаров — по количеству проданного (шт), а не по сумме
+  const products = useMemo(
+    () =>
+      [...(productsRaw || [])].sort(
+        (a, b) => b.qty - a.qty || b.revenue - a.revenue,
+      ),
+    [productsRaw],
+  );
   const [productOpen, setProductOpen] = useState(null);
   const [fMarket, setFMarket] = useState("");
   const [fFrom, setFFrom] = useState("");
@@ -186,7 +194,7 @@ export default function AnalyticsTop({
     return m;
   }, [prices]);
 
-  const maxP = Math.max(1, ...products.map((p) => p.revenue));
+  const maxP = Math.max(1, ...products.map((p) => p.qty));
   const maxC = Math.max(1, ...clients.map((c) => c.revenue));
 
   // все заказы выбранного товара (без фильтров) — отсюда список рынков
@@ -270,9 +278,9 @@ export default function AnalyticsTop({
               i={i}
               left={<ProductThumb src={imgByProduct[key(p.name)]} size={40} />}
               title={p.name}
-              sub={`${p.qty.toLocaleString()} шт`}
-              value={fmtM(p.revenue)}
-              share={p.revenue / maxP}
+              sub={fmtM(p.revenue)}
+              value={`${p.qty.toLocaleString()} шт`}
+              share={p.qty / maxP}
               color="var(--purple)"
               onClick={() => openProduct(p)}
             />

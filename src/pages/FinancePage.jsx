@@ -155,6 +155,8 @@ function MiniStat({ label, value, color, bold, sub }) {
   );
 }
 
+const SHOW_PASSIVE = false;
+
 export default function FinancePage({
   data,
   orders,
@@ -650,104 +652,111 @@ export default function FinancePage({
           клиент «Украина», без Амана. Аман — 4% от оплат клиента «Аман».
           Украина платит сырьём (бартер): это входит в «Доходы», «Кассу» и в
           долю Урмата. Скидка 3% для «Элдияр ДФ» и «Кубаныч ДФ» на зарплаты не
-          влияет, она показана только в блоке «Деньги клиентов». Возвраты в
-          долях не учитываются. «Взял авансом» — расходы с категорией «Аванс»
-          (кнопка на странице «Расходы»), они уменьшают то, что ещё осталось
-          получить.
+          влияет, она показана в блоке «Деньги клиентов» (Кубаныч) и на странице
+          Элдияра. Возвраты в долях не учитываются. «Взял авансом» — расходы с
+          категорией «Аванс» (кнопка на странице «Расходы»), они уменьшают то,
+          что ещё осталось получить.
         </div>
       </div>
 
-      {/* ===== ПАССИВНЫЙ ДОХОД ===== */}
-      <SectionTitle
-        icon="🌱"
-        color="var(--green)"
-        title="ПАССИВНЫЙ ДОХОД — 5% С ПРОДАЖ"
-        subtitle="От продаж Сникерс, Бруни, Курабье и Заварное — у всех клиентов, от проданного, а не от полученных денег"
-      />
-      <div
-        style={{
-          ...S.card,
-          marginBottom: 20,
-          padding: "16px 18px",
-          borderTop: "3px solid var(--green)",
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            gap: 24,
-            marginBottom: 12,
-          }}
-        >
-          <MiniStat
-            label={`Мои 5% · ${periodLabel(curKey)}`}
-            value={curPassive}
+      {/* ПАССИВНЫЙ ДОХОД временно скрыт: поставь SHOW_PASSIVE = true */}
+      {SHOW_PASSIVE && (
+        <>
+          {/* ===== ПАССИВНЫЙ ДОХОД ===== */}
+          <SectionTitle
+            icon="🌱"
             color="var(--green)"
-            bold
-            sub={`всего: ${fmtM(passiveTotal)}`}
+            title="ПАССИВНЫЙ ДОХОД — 5% С ПРОДАЖ"
+            subtitle="От продаж Сникерс, Бруни, Курабье и Заварное — у всех клиентов, от проданного, а не от полученных денег"
           />
-          <MiniStat
-            label="Продано за этот период"
-            value={curPassiveSold}
-            color="var(--accent)"
-            sub={`всего: ${fmtM(passiveTotalSold)}`}
-          />
-        </div>
-        {passiveKeys.length === 0 ? (
-          <div style={{ fontSize: 13, color: "var(--muted)" }}>
-            Продаж этих товаров пока нет.
-          </div>
-        ) : (
-          <div style={{ overflowX: "auto" }}>
-            <table
+          <div
+            style={{
+              ...S.card,
+              marginBottom: 20,
+              padding: "16px 18px",
+              borderTop: "3px solid var(--green)",
+            }}
+          >
+            <div
               style={{
-                width: "100%",
-                borderCollapse: "collapse",
-                fontSize: 13,
+                display: "flex",
+                flexWrap: "wrap",
+                gap: 24,
+                marginBottom: 12,
               }}
             >
-              <thead>
-                <tr style={{ background: "var(--s2)" }}>
-                  {[
-                    "Период (с 16 по 15)",
-                    ...PASSIVE_PRODUCTS,
-                    "Продано всего",
-                    "5%",
-                  ].map((h) => (
-                    <TH key={h}>{h}</TH>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {passiveKeys.map((k) => (
-                  <TR key={k}>
-                    <TD>{periodLabel(k)}</TD>
-                    {PASSIVE_PRODUCTS.map((pn) => (
-                      <TD key={pn}>{fmtM(passivePeriods[k][pn] || 0)}</TD>
+              <MiniStat
+                label={`Мои 5% · ${periodLabel(curKey)}`}
+                value={curPassive}
+                color="var(--green)"
+                bold
+                sub={`всего: ${fmtM(passiveTotal)}`}
+              />
+              <MiniStat
+                label="Продано за этот период"
+                value={curPassiveSold}
+                color="var(--accent)"
+                sub={`всего: ${fmtM(passiveTotalSold)}`}
+              />
+            </div>
+            {passiveKeys.length === 0 ? (
+              <div style={{ fontSize: 13, color: "var(--muted)" }}>
+                Продаж этих товаров пока нет.
+              </div>
+            ) : (
+              <div style={{ overflowX: "auto" }}>
+                <table
+                  style={{
+                    width: "100%",
+                    borderCollapse: "collapse",
+                    fontSize: 13,
+                  }}
+                >
+                  <thead>
+                    <tr style={{ background: "var(--s2)" }}>
+                      {[
+                        "Период (с 16 по 15)",
+                        ...PASSIVE_PRODUCTS,
+                        "Продано всего",
+                        "5%",
+                      ].map((h) => (
+                        <TH key={h}>{h}</TH>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {passiveKeys.map((k) => (
+                      <TR key={k}>
+                        <TD>{periodLabel(k)}</TD>
+                        {PASSIVE_PRODUCTS.map((pn) => (
+                          <TD key={pn}>{fmtM(passivePeriods[k][pn] || 0)}</TD>
+                        ))}
+                        <TD>{fmtM(passiveSum(k))}</TD>
+                        <TD>
+                          <b style={{ color: "var(--green)" }}>
+                            {fmtM(passiveSum(k) * PASSIVE_RATE)}
+                          </b>
+                        </TD>
+                      </TR>
                     ))}
-                    <TD>{fmtM(passiveSum(k))}</TD>
-                    <TD>
-                      <b style={{ color: "var(--green)" }}>
-                        {fmtM(passiveSum(k) * PASSIVE_RATE)}
-                      </b>
-                    </TD>
-                  </TR>
-                ))}
-              </tbody>
-            </table>
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <div
+              style={{ fontSize: 11.5, color: "var(--muted2)", marginTop: 10 }}
+            >
+              Считается от стоимости проданного по дате доставки (все клиенты и
+              рынки, включая Амана и Украину), без скидки 3%. Возвраты, «не
+              хватает» и «не поместилось» вычтены. Названия товаров ищутся по
+              слову, например «Курабье 1 кг» тоже попадёт.
+            </div>
           </div>
-        )}
-        <div style={{ fontSize: 11.5, color: "var(--muted2)", marginTop: 10 }}>
-          Считается от стоимости проданного по дате доставки (все клиенты и
-          рынки, включая Амана и Украину), без скидки 3%. Возвраты, «не хватает»
-          и «не поместилось» вычтены. Названия товаров ищутся по слову, например
-          «Курабье 1 кг» тоже попадёт.
-        </div>
-      </div>
+        </>
+      )}
 
       {/* ===== ДЕНЬГИ КЛИЕНТОВ ===== */}
-      {discountClients.some((dc) => dc.keys.length > 0) && (
+      {discountClients.some((dc) => !dc.irregular && dc.keys.length > 0) && (
         <SectionTitle
           icon="👥"
           color="var(--accent)"
@@ -756,7 +765,7 @@ export default function FinancePage({
         />
       )}
       {discountClients.map((dc) =>
-        dc.keys.length === 0 ? null : (
+        dc.keys.length === 0 || dc.irregular ? null : (
           <div
             key={dc.title}
             style={{
